@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -33,10 +34,29 @@ def _load_sample_students() -> list[dict[str, Any]]:
     return payload if isinstance(payload, list) else payload.get("students", [])
 
 
+def _resolve_database_path(database_path: str | Path | None = None) -> Path:
+    """Use /tmp on Vercel; deployment filesystems are read-only."""
+    if database_path is not None:
+        return Path(database_path)
+
+    configured_path = os.environ.get("STUDENT_DB_PATH")
+    if configured_path:
+        return Path(configured_path)
+
+    if os.environ.get("VERCEL") == "1" or os.environ.get("VERCEL_ENV"):
+        runtime_path = Path("/tmp/students.db")
+        # Preserve a bundled SQLite database on the first cold start, if one exists.
+        if not runtime_path.exists() and DEFAULT_DB_PATH.is_file():
+            shutil.copy2(DEFAULT_DB_PATH, runtime_path)
+        return runtime_path
+
+    return DEFAULT_DB_PATH
+
+
 def create_app(database_path: str | Path | None = None) -> Flask:
     """Create and configure the Flask student records application."""
     app = Flask(__name__)
-    db_path = Path(database_path or os.environ.get("STUDENT_DB_PATH", DEFAULT_DB_PATH))
+    db_path = _resolve_database_path(database_path)
     app.config["DATABASE"] = str(db_path)
 
     @app.teardown_appcontext
@@ -553,7 +573,10 @@ def register_routes(app: Flask) -> None:
         )
 
 
+# Vercel and other WSGI hosts import this module-level Flask application.
+app = create_app()
+
+
 if __name__ == "__main__":
-    application = create_app()
     port = int(os.environ.get("PORT", "5000"))
-    application.run(host="127.0.0.1", port=port, debug=False)
+    app.run(host="0.0.0.0", port=port, debug=False)
